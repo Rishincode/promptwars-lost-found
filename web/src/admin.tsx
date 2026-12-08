@@ -1,11 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { User } from '@firebase/auth';
-import type {
-  ReviewDecision,
-  ReviewItem,
-  ReviewPage,
-} from '../../domain/admin.js';
+import type { ReviewPage } from '../../domain/admin.js';
+import { AdminUnlock } from './admin-unlock.js';
 import {
   adminSession,
   ApiError,
@@ -13,115 +9,7 @@ import {
   listReviews,
   unlockReview,
 } from './api.js';
-
-function ReviewCard({
-  item,
-  onDecision,
-}: {
-  item: ReviewItem;
-  onDecision: (decision: ReviewDecision) => Promise<void>;
-}) {
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const decision = data.get('decision');
-    const reason = String(data.get('reason')).trim();
-    if (
-      (decision !== 'approve' && decision !== 'reject') ||
-      reason.length < 8
-    ) {
-      setError(
-        'Choose a decision and enter at least eight characters for the reason.',
-      );
-      return;
-    }
-    setSaving(true);
-    setError('');
-    try {
-      await onDecision({ decision, reason });
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : 'The decision could not be saved.',
-      );
-    } finally {
-      setSaving(false);
-    }
-  }
-  return (
-    <article className="panel review-card">
-      <header className="case-toolbar">
-        <div>
-          <h2>Case {item.id.slice(-8)}</h2>
-          <p className="panel-intro">
-            {new Date(item.createdAt).toLocaleString()} · {item.attempts}{' '}
-            verification attempts
-          </p>
-        </div>
-        <strong className="match-score">
-          {(item.score * 100).toFixed(1)}%{' '}
-          <span className="sr-only">match</span>
-        </strong>
-      </header>
-      <details className="review-evidence" open>
-        <summary>Review evidence</summary>
-        <dl>
-          <dt>Lost report</dt>
-          <dd>{item.lostDescription || 'No description'}</dd>
-          <dt>Found report</dt>
-          <dd>{item.foundDescription || 'No description'}</dd>
-        </dl>
-        <h3>Private ownership clues</h3>
-        {item.foundPrivateDetails.length ? (
-          <ul>
-            {item.foundPrivateDetails.map((clue, index) => (
-              <li key={index}>{clue}</li>
-            ))}
-          </ul>
-        ) : (
-          <p>No clues were recorded.</p>
-        )}
-      </details>
-      <form className="workflow-form" onSubmit={submit}>
-        <fieldset className="type-field" disabled={saving}>
-          <legend>Decision</legend>
-          <div className="report-types">
-            <label>
-              <input type="radio" name="decision" value="approve" required />
-              Approve handover
-            </label>
-            <label>
-              <input type="radio" name="decision" value="reject" required />
-              Close case
-            </label>
-          </div>
-        </fieldset>
-        <label className="field">
-          Decision reason
-          <textarea
-            name="reason"
-            minLength={8}
-            maxLength={500}
-            rows={2}
-            required
-            disabled={saving}
-          />
-        </label>
-        <button className="primary" disabled={saving} type="submit">
-          {saving ? 'Saving decision…' : 'Save decision'}
-        </button>
-        {error && (
-          <p className="feedback error" role="alert">
-            {error}
-          </p>
-        )}
-      </form>
-    </article>
-  );
-}
+import { ReviewCard } from './review-card.js';
 
 export default function Admin() {
   const [session, setSession] = useState<User>();
@@ -133,6 +21,7 @@ export default function Admin() {
   const [page, setPage] = useState(1);
   const cursors = useRef<Array<string | undefined>>([undefined]);
   const status = useRef<HTMLDivElement>(null);
+  const errorId = useId();
 
   function lock() {
     cursors.current = [undefined];
@@ -147,15 +36,15 @@ export default function Admin() {
     setError('');
     try {
       setResults(await listReviews(user, token, cursors.current.at(-1)));
-    } catch (error) {
+    } catch (failure) {
       if (
-        error instanceof ApiError &&
-        (error.status === 401 || error.status === 403)
+        failure instanceof ApiError &&
+        (failure.status === 401 || failure.status === 403)
       )
         lock();
       setError(
-        error instanceof Error
-          ? error.message
+        failure instanceof Error
+          ? failure.message
           : 'The review queue could not load.',
       );
     } finally {
@@ -163,11 +52,7 @@ export default function Admin() {
     }
   }
 
-  async function unlock(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const pin = new FormData(event.currentTarget).get('pin');
-    if (typeof pin !== 'string') return;
-    event.currentTarget.reset();
+  async function unlock(pin: string) {
     setLoading(true);
     setError('');
     try {
@@ -176,10 +61,10 @@ export default function Admin() {
       const granted = await unlockReview(user, pin);
       setAccess(granted);
       await load(user, granted.token);
-    } catch (error) {
+    } catch (failure) {
       setError(
-        error instanceof Error
-          ? error.message
+        failure instanceof Error
+          ? failure.message
           : 'Could not unlock Admin review.',
       );
     } finally {
@@ -192,9 +77,11 @@ export default function Admin() {
     setError('');
     try {
       setSession(await adminSession());
-    } catch (error) {
+    } catch (failure) {
       setError(
-        error instanceof Error ? error.message : 'Could not start a session.',
+        failure instanceof Error
+          ? failure.message
+          : 'Could not start a session.',
       );
     } finally {
       setLoading(false);
@@ -269,46 +156,14 @@ export default function Admin() {
           )}
         </header>
         {!access && (
-          <section className="panel" aria-label="Unlock Admin review">
-            <form className="workflow-form" onSubmit={unlock}>
-              <label className="field">
-                Administrator PIN
-                <input
-                  name="pin"
-                  type="password"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  minLength={8}
-                  maxLength={12}
-                  pattern="[0-9]{8,12}"
-                  required
-                  disabled={loading}
-                />
-              </label>
-              <button className="primary" type="submit" disabled={loading}>
-                Unlock Admin review
-              </button>
-              {!session && (
-                <button
-                  className="secondary"
-                  type="button"
-                  disabled={loading}
-                  onClick={() => {
-                    void showSetupId();
-                  }}
-                >
-                  Get administrator setup ID
-                </button>
-              )}
-              {session && (
-                <p>
-                  For first-time access, give this session ID to a project
-                  administrator.{' '}
-                  <code className="session-id">{session.uid}</code>
-                </p>
-              )}
-            </form>
-          </section>
+          <AdminUnlock
+            loading={loading}
+            session={session}
+            errorId={errorId}
+            hasError={Boolean(error)}
+            onUnlock={unlock}
+            onShowSetupId={showSetupId}
+          />
         )}
         <div role="status" tabIndex={-1} ref={status}>
           {loading ? (
@@ -322,7 +177,7 @@ export default function Admin() {
           )}
         </div>
         {error && (
-          <p className="feedback error" role="alert">
+          <p id={errorId} className="feedback error" role="alert">
             {error}
           </p>
         )}
@@ -361,7 +216,7 @@ export default function Admin() {
             >
               Previous
             </button>
-            <span aria-live="polite">Page {page}</span>
+            <span>Page {page}</span>
             <button
               type="button"
               className="secondary"

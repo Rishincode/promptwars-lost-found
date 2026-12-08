@@ -53,6 +53,21 @@ export interface CasePage {
   nextCursor: string | null;
 }
 
+export const absentFeatures = [
+  'combination lock',
+  'luggage tag',
+  'shoulder strap',
+  'zipper',
+  'keychain clip',
+  'charger',
+  'protective case',
+  'rain cover',
+  'lining pocket',
+  'engraving',
+  'magnetic clasp',
+] as const;
+export type AbsentFeature = (typeof absentFeatures)[number];
+
 export interface ReportSubmission {
   submissionId: string;
   type: ReportType;
@@ -60,6 +75,8 @@ export interface ReportSubmission {
   location: string;
   occurredAt: string;
   verificationClues?: string;
+  privateClues?: string[];
+  absentFeature?: AbsentFeature;
   photo?: { mimeType: PhotoType; data: string };
 }
 

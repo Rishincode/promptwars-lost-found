@@ -11,6 +11,9 @@ node_modules
 dist
 dist-ssr
 coverage
+.playwright/
+playwright-report/
+test-results/
 .vercel/
 *.tsbuildinfo
 *.local

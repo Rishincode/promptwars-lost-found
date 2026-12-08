@@ -14,6 +14,7 @@ import type { createIntakeAgent } from '../agents/intake.js';
 import {
   matchedWorkflow,
   matchReport,
+  orchestrate,
   runIntake,
   WorkflowError,
   workflowView,
@@ -24,9 +25,14 @@ import type {
   CasePage,
   MatchScore,
   ReportReceipt,
+  ReportType,
 } from '../domain/contracts.js';
 import { intakeSchema } from '../domain/reports.js';
-import type { MatchCandidate, ReportInput } from '../domain/reports.js';
+import type {
+  IntakeDetails,
+  MatchCandidate,
+  ReportInput,
+} from '../domain/reports.js';
 import { caseItemsMatch, caseParticipant } from './case-access.js';
 import { checkQuota } from './quota.js';
 
@@ -43,6 +49,20 @@ export interface StoredCase extends MatchScore {
   preparation?: { token: string; until: number } | null;
 }
 
+type ReportClaim =
+  | { receipt: ReportReceipt }
+  | {
+      receipt?: undefined;
+      details?: IntakeDetails | undefined;
+      cached?:
+        | {
+            details: IntakeDetails;
+            embedding: number[];
+            embeddingModel: string;
+          }
+        | undefined;
+    };
+
 export function createReportService(
   database: Firestore,
   bucket: Bucket,
@@ -52,21 +72,14 @@ export function createReportService(
   const reports = database.collection('reports');
   const cases = database.collection('cases');
 
-  async function submitReport(
+  async function claimSubmission(
     ownerId: string,
-    input: ReportInput,
-    photo: Buffer | undefined,
-  ): Promise<ReportReceipt> {
-    const reportId = createHash('sha256')
-      .update(`${ownerId}\n${input.submissionId}`)
-      .digest('hex');
-    const inputDigest = createHash('sha256')
-      .update(JSON.stringify(input))
-      .digest('hex');
+    reportId: string,
+    inputDigest: string,
+    lease: string,
+  ): Promise<ReportClaim> {
     const reference = reports.doc(reportId);
-    const lease = randomUUID();
-
-    const claim = await database.runTransaction(async (transaction) => {
+    return database.runTransaction(async (transaction) => {
       const existing = await transaction.get(reference);
       if (existing.exists && existing.get('ownerId') !== ownerId)
         throw new WorkflowError('Report not found.', 404);
@@ -120,18 +133,153 @@ export function createReportService(
             : undefined,
       };
     });
+  }
+
+  async function publishMatches(params: {
+    reportId: string;
+    ownerId: string;
+    input: ReportInput;
+    inputDigest: string;
+    lease: string;
+    details: IntakeDetails;
+    embedding: number[];
+    embeddingModel: string;
+    candidate: MatchCandidate;
+    completedAt: number;
+    photoPath: string | null;
+  }): Promise<ReportReceipt> {
+    const {
+      reportId,
+      ownerId,
+      input,
+      inputDigest,
+      lease,
+      details,
+      embedding,
+      embeddingModel,
+      candidate,
+      completedAt,
+      photoPath,
+    } = params;
+    const reference = reports.doc(reportId);
+    const opposite = input.type === 'lost' ? 'found' : 'lost';
+    const openReports = reports
+      .where('type', '==', opposite)
+      .where('status', '==', 'open')
+      .where('embeddingModel', '==', embeddingModel)
+      .orderBy('createdAt', 'desc')
+      .limit(candidateLimit)
+      .select('ownerId', 'category', 'location', 'occurredAt', 'embedding');
+
+    return database.runTransaction(async (transaction) => {
+      const current = await transaction.get(reference);
+      if (current.get('ownerId') !== ownerId || current.get('lease') !== lease)
+        throw new WorkflowError('This submission changed. Try again shortly.');
+      const snapshot = await transaction.get(openReports);
+      const candidates = snapshot.docs.flatMap((other): MatchCandidate[] => {
+        const document = other.data() as Pick<
+          MatchCandidate,
+          'ownerId' | 'category' | 'location' | 'occurredAt'
+        > & { embedding: unknown };
+        if (!(document.embedding instanceof VectorValue)) return [];
+        return [
+          {
+            ...document,
+            id: other.id,
+            type: opposite,
+            embedding: document.embedding.toArray(),
+          },
+        ];
+      });
+      const createdAt = Date.now();
+      const matches = matchReport(
+        candidate,
+        candidates,
+        completedAt,
+        createdAt,
+      );
+      transaction.set(reference, {
+        ownerId,
+        inputDigest,
+        type: input.type,
+        status: 'open',
+        description: input.description,
+        location: input.location,
+        occurredAt: candidate.occurredAt,
+        createdAt,
+        ...details,
+        embedding: FieldValue.vector(embedding),
+        embeddingModel,
+        photoPath,
+        matchCount: matches.length,
+      });
+      for (const { lostOwnerId, foundOwnerId, ...match } of matches) {
+        const entry: StoredCase = {
+          ...match,
+          lostOwnerId,
+          participantIds: [lostOwnerId, foundOwnerId],
+          createdAt,
+        };
+        transaction.create(
+          cases.doc(`${match.lostId}_${match.foundId}`),
+          entry,
+        );
+      }
+      return { reportId, matchCount: matches.length };
+    });
+  }
+
+  async function releaseLease(
+    reportId: string,
+    lease: string,
+    file?: ReturnType<Bucket['file']>,
+  ) {
+    try {
+      const reference = reports.doc(reportId);
+      const keepPhoto = await database.runTransaction(async (transaction) => {
+        const document = await transaction.get(reference);
+        if (document.get('lease') === lease) {
+          transaction.update(reference, { lease: null, leaseUntil: 0 });
+        }
+        return document.get('photoPath') === file?.name;
+      });
+      if (file && !keepPhoto) await file.delete({ ignoreNotFound: true });
+    } catch {
+      console.warn(
+        JSON.stringify({
+          severity: 'WARNING',
+          message: 'Report cleanup could not be confirmed',
+        }),
+      );
+    }
+  }
+
+  async function submitReport(
+    ownerId: string,
+    input: ReportInput,
+    photo: Buffer | undefined,
+  ): Promise<ReportReceipt> {
+    const reportId = createHash('sha256')
+      .update(`${ownerId}\n${input.submissionId}`)
+      .digest('hex');
+    const inputDigest = createHash('sha256')
+      .update(JSON.stringify(input))
+      .digest('hex');
+    const lease = randomUUID();
+    const claim = await claimSubmission(ownerId, reportId, inputDigest, lease);
     if (claim.receipt) return claim.receipt;
 
-    function requireLease(document: DocumentSnapshot) {
-      if (
-        document.get('ownerId') !== ownerId ||
-        document.get('lease') !== lease
-      )
-        throw new WorkflowError('This submission changed. Try again shortly.');
-    }
+    const reference = reports.doc(reportId);
     async function checkpoint(data: Record<string, unknown>) {
       await database.runTransaction(async (transaction) => {
-        requireLease(await transaction.get(reference));
+        const document = await transaction.get(reference);
+        if (
+          document.get('ownerId') !== ownerId ||
+          document.get('lease') !== lease
+        )
+          throw new WorkflowError(
+            'This submission changed. Try again shortly.',
+          );
         transaction.update(reference, data);
       });
     }
@@ -174,89 +322,60 @@ export function createReportService(
         });
       }
 
-      const opposite = input.type === 'lost' ? 'found' : 'lost';
-      const openReports = reports
-        .where('type', '==', opposite)
-        .where('status', '==', 'open')
-        .where('embeddingModel', '==', embeddingModel)
-        .orderBy('createdAt', 'desc')
-        .limit(candidateLimit)
-        .select('ownerId', 'category', 'location', 'occurredAt', 'embedding');
-
-      return await database.runTransaction(async (transaction) => {
-        requireLease(await transaction.get(reference));
-        const snapshot = await transaction.get(openReports);
-        const candidates = snapshot.docs.flatMap((other): MatchCandidate[] => {
-          const document = other.data() as Pick<
-            MatchCandidate,
-            'ownerId' | 'category' | 'location' | 'occurredAt'
-          > & { embedding: unknown };
-          if (!(document.embedding instanceof VectorValue)) return [];
-          return [
-            {
-              ...document,
-              id: other.id,
-              type: opposite,
-              embedding: document.embedding.toArray(),
-            },
-          ];
-        });
-        const createdAt = Date.now();
-        const matches = matchReport(
-          candidate,
-          candidates,
-          completedAt,
-          createdAt,
-        );
-        transaction.set(reference, {
-          ownerId,
-          inputDigest,
-          type: input.type,
-          status: 'open',
-          description: input.description,
-          location: input.location,
-          occurredAt: candidate.occurredAt,
-          createdAt,
-          ...details,
-          embedding: FieldValue.vector(embedding),
-          embeddingModel,
-          photoPath: file?.name ?? null,
-          matchCount: matches.length,
-        });
-        for (const { lostOwnerId, foundOwnerId, ...match } of matches) {
-          const entry: StoredCase = {
-            ...match,
-            lostOwnerId,
-            participantIds: [lostOwnerId, foundOwnerId],
-            createdAt,
-          };
-          transaction.create(
-            cases.doc(`${match.lostId}_${match.foundId}`),
-            entry,
-          );
-        }
-        return { reportId, matchCount: matches.length };
+      return await publishMatches({
+        reportId,
+        ownerId,
+        input,
+        inputDigest,
+        lease,
+        details,
+        embedding,
+        embeddingModel,
+        candidate,
+        completedAt,
+        photoPath: file?.name ?? null,
       });
     } catch (error) {
-      try {
-        const keepPhoto = await database.runTransaction(async (transaction) => {
-          const document = await transaction.get(reference);
-          if (document.get('lease') === lease) {
-            transaction.update(reference, { lease: null, leaseUntil: 0 });
-          }
-          return document.get('photoPath') === file?.name;
-        });
-        if (file && !keepPhoto) await file.delete({ ignoreNotFound: true });
-      } catch {
-        console.warn(
-          JSON.stringify({
-            severity: 'WARNING',
-            message: 'Report cleanup could not be confirmed',
-          }),
-        );
-      }
+      await releaseLease(reportId, lease, file);
       throw error;
     }
+  }
+
+  function projectCase(
+    caseId: string,
+    entry: StoredCase,
+    actor: ReportType,
+    items: Map<string, DocumentSnapshot>,
+  ): CaseFile | undefined {
+    const pair = [items.get(entry.lostId), items.get(entry.foundId)] as const;
+    if (!caseItemsMatch(entry, ...pair)) return undefined;
+    let state = entry.workflow ?? matchedWorkflow(entry.createdAt);
+    const unavailable = pair.find(
+      (item) =>
+        item?.get('status') !== 'open' &&
+        item?.get('reservedCaseId') !== caseId,
+    );
+    if (unavailable && state.phase !== 'closed' && state.phase !== 'returned') {
+      const closedAt: unknown =
+        unavailable.get('reservedAt') ?? unavailable.get('returnedAt');
+      state = orchestrate(
+        state,
+        caseId,
+        actor,
+        { kind: 'close' },
+        typeof closedAt === 'number' ? closedAt : entry.createdAt,
+        codes,
+      );
+    }
+    return {
+      id: caseId,
+      reportType: actor,
+      score: entry.score,
+      breakdown: entry.breakdown,
+      evidenceFor: entry.evidenceFor,
+      evidenceAgainst: entry.evidenceAgainst,
+      workflow: workflowView(state, caseId, actor, Date.now(), codes),
+    };
   }
 
   async function listCases(
@@ -307,59 +426,10 @@ export function createReportService(
         })
       : [];
     const items = new Map(related.map((document) => [document.id, document]));
-    const result = authorized.flatMap(
-      ({ document, entry, actor }): CaseFile[] => {
-        const pair = [
-          items.get(entry.lostId),
-          items.get(entry.foundId),
-        ] as const;
-        if (!caseItemsMatch(entry, ...pair)) return [];
-        let state = entry.workflow ?? matchedWorkflow(entry.createdAt);
-        const unavailable = pair.find(
-          (item) =>
-            item?.get('status') !== 'open' &&
-            item?.get('reservedCaseId') !== document.id,
-        );
-        if (
-          unavailable &&
-          state.phase !== 'closed' &&
-          state.phase !== 'returned'
-        ) {
-          const closedAt: unknown =
-            unavailable.get('reservedAt') ?? unavailable.get('returnedAt');
-          state = {
-            ...state,
-            phase: 'closed',
-            challenge: null,
-            handover: null,
-            timeline: [
-              ...state.timeline,
-              {
-                kind: 'closed',
-                at: typeof closedAt === 'number' ? closedAt : entry.createdAt,
-              },
-            ],
-          };
-        }
-        return [
-          {
-            id: document.id,
-            reportType: actor,
-            score: entry.score,
-            breakdown: entry.breakdown,
-            evidenceFor: entry.evidenceFor,
-            evidenceAgainst: entry.evidenceAgainst,
-            workflow: workflowView(
-              state,
-              document.id,
-              actor,
-              Date.now(),
-              codes,
-            ),
-          },
-        ];
-      },
-    );
+    const result = authorized.flatMap(({ document, entry, actor }) => {
+      const projected = projectCase(document.id, entry, actor, items);
+      return projected ? [projected] : [];
+    });
     const last = page.at(-1);
     return {
       cases: result,

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import type { CaseFile } from '../../domain/contracts.js';
@@ -14,6 +14,91 @@ const phases: Record<WorkflowPhase, string> = {
   closed: 'Case closed',
 };
 
+function VerificationQuestions({
+  questions,
+  attemptsRemaining,
+  busy,
+  error,
+  errorId,
+  onSubmit,
+}: {
+  questions: string[];
+  attemptsRemaining: number;
+  busy: boolean;
+  error: string;
+  errorId: string;
+  onSubmit: (answers: [string, string, string]) => void;
+}) {
+  const baseId = useId();
+  const [absent, setAbsent] = useState<[boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+  ]);
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const answers = [0, 1, 2].map((index) =>
+      absent[index] ? 'Not present' : String(form.get(`answer-${index}`) ?? ''),
+    ) as [string, string, string];
+    onSubmit(answers);
+  }
+
+  return (
+    <form className="workflow-form" aria-busy={busy} onSubmit={handleSubmit}>
+      <p>
+        {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'}{' '}
+        left. Check “Not present” if the item does not have a feature.
+      </p>
+      {questions.map((question, index) => {
+        const inputId = `${baseId}-answer-${index}`;
+        const labelId = `${baseId}-label-${index}`;
+        const isAbsent = absent[index] === true;
+        return (
+          <div key={question} className="field">
+            <label id={labelId} htmlFor={inputId}>
+              {question}
+            </label>
+            <input
+              id={inputId}
+              type="text"
+              name={`answer-${index}`}
+              required={!isAbsent}
+              disabled={busy || isAbsent}
+              placeholder={isAbsent ? 'Not present' : undefined}
+              maxLength={200}
+              autoComplete="off"
+              aria-invalid={error ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
+            />
+            <label className="absent-option">
+              <input
+                type="checkbox"
+                checked={isAbsent}
+                disabled={busy}
+                aria-describedby={labelId}
+                onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  setAbsent((current) => {
+                    const next: [boolean, boolean, boolean] = [...current];
+                    next[index] = checked;
+                    return next;
+                  });
+                }}
+              />
+              Not present
+            </label>
+          </div>
+        );
+      })}
+      <button className="primary" type="submit" disabled={busy}>
+        {busy ? 'Checking answers…' : 'Submit answers'}
+      </button>
+    </form>
+  );
+}
+
 export function CaseWorkflow({
   match,
   onAction,
@@ -23,17 +108,33 @@ export function CaseWorkflow({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const errorId = useId();
+  const codeInputId = useId();
   const state = match.workflow;
+  const phaseHeading = useRef<HTMLHeadingElement>(null);
+  const actionRequested = useRef(false);
+  const phase = state?.phase;
+  const attemptsRemaining = state?.attemptsRemaining;
+
+  useEffect(() => {
+    if (actionRequested.current) {
+      phaseHeading.current?.focus();
+      actionRequested.current = false;
+    }
+  }, [phase, attemptsRemaining]);
+
   if (!state) return null;
   const claimant = match.reportType === 'lost';
   const expired = state.handoverExpired;
 
   async function perform(action: WorkflowAction) {
+    actionRequested.current = true;
     setBusy(true);
     setError('');
     try {
       await onAction(action);
     } catch (error) {
+      actionRequested.current = false;
       setError(
         error instanceof Error
           ? error.message
@@ -44,23 +145,9 @@ export function CaseWorkflow({
     }
   }
 
-  function submitAnswers(event: FormEvent<HTMLFormElement>, attempt: number) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void perform({
-      action: 'answer',
-      attempt,
-      answers: [
-        String(form.get('answer-0')),
-        String(form.get('answer-1')),
-        String(form.get('answer-2')),
-      ],
-    });
-  }
-
   return (
     <div className="workflow" data-phase={state.phase}>
-      <h4 className="workflow-phase">
+      <h4 className="workflow-phase" tabIndex={-1} ref={phaseHeading}>
         <span aria-hidden="true" />
         {phases[state.phase]}
       </h4>
@@ -81,34 +168,21 @@ export function CaseWorkflow({
         ))}
       {state.phase === 'verifying' &&
         (claimant && state.questions ? (
-          <form
+          <VerificationQuestions
             key={state.attemptsRemaining}
-            className="workflow-form"
-            onSubmit={(event) =>
-              submitAnswers(event, 3 - state.attemptsRemaining)
-            }
-          >
-            <p>
-              {state.attemptsRemaining}{' '}
-              {state.attemptsRemaining === 1 ? 'attempt' : 'attempts'} left.
-              Answer “Not present” if the item does not have a feature.
-            </p>
-            {state.questions.map((question, index) => (
-              <label key={question} className="field">
-                {question}
-                <input
-                  type="text"
-                  name={`answer-${index}`}
-                  required
-                  maxLength={200}
-                  autoComplete="off"
-                />
-              </label>
-            ))}
-            <button className="primary" type="submit" disabled={busy}>
-              {busy ? 'Checking answers…' : 'Submit answers'}
-            </button>
-          </form>
+            questions={state.questions}
+            attemptsRemaining={state.attemptsRemaining}
+            busy={busy}
+            error={error}
+            errorId={errorId}
+            onSubmit={(answers) => {
+              void perform({
+                action: 'answer',
+                attempt: 3 - state.attemptsRemaining,
+                answers,
+              });
+            }}
+          />
         ) : claimant ? (
           <button
             className="secondary"
@@ -153,6 +227,7 @@ export function CaseWorkflow({
         ) : (
           <form
             className="workflow-form"
+            aria-busy={busy}
             onSubmit={(event) => {
               event.preventDefault();
               const data = new FormData(event.currentTarget);
@@ -162,17 +237,20 @@ export function CaseWorkflow({
               });
             }}
           >
-            <label className="field">
-              Claimant’s handover code
+            <div className="field">
+              <label htmlFor={codeInputId}>Claimant’s handover code</label>
               <input
+                id={codeInputId}
                 name="code"
                 inputMode="numeric"
                 autoComplete="off"
                 pattern="[0-9]{6}"
                 maxLength={6}
                 required
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
               />
-            </label>
+            </div>
             <button type="submit" className="primary" disabled={busy}>
               {busy ? 'Confirming…' : 'Mark item returned'}
             </button>
@@ -182,13 +260,13 @@ export function CaseWorkflow({
         <p>The finder confirmed that the item was handed over.</p>
       )}
       {error && (
-        <p className="feedback error" role="alert">
+        <p id={errorId} className="feedback error" role="alert">
           {error}
         </p>
       )}
 
       <h4 className="timeline-heading">Agent timeline</h4>
-      <ol className="timeline" aria-live="polite">
+      <ol className="timeline">
         {state.timeline.map(({ kind, at }, index) => (
           <li key={`${kind}-${index}`}>
             <span>{timelineLabels[kind]}</span>

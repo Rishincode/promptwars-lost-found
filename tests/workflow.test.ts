@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'supertest';
-import { test } from 'vitest';
+import { expect, test } from 'vitest';
 
 import { createHandoverAgent } from '../agents/handover.js';
 import {
@@ -18,7 +18,7 @@ import { createApp } from '../server/app.js';
 
 const challenge: Challenge = [
   { prompt: 'Describe the initials.', answer: 'MK' },
-  { prompt: 'Describe the lock.', answer: null },
+  { prompt: 'Describe the combination lock.', answer: null },
   { prompt: 'Describe the item inside.', answer: 'Orange keyring' },
 ];
 const id = 'case';
@@ -36,10 +36,46 @@ function prepared() {
   );
 }
 
-test('verification requires both exact normalized facts and rejection of the trap', () => {
+test('verification tolerates benign phrasing and rejects keyword stuffing', () => {
   assert.equal(
     gradeChallenge(challenge, [' mk ', 'not PRESENT!', 'orange keyring']),
     true,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'It reads MK',
+      'No combination lock',
+      'an orange keyring',
+    ]),
+    true,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'MK',
+      'It does not have a combination lock',
+      'the orange keyring',
+    ]),
+    true,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'MK',
+      'no silver combination lock',
+      'an orange keyring',
+    ]),
+    false,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'MK',
+      'Not present',
+      'orange keyring or blue keychain',
+    ]),
+    false,
+  );
+  assert.equal(
+    gradeChallenge(challenge, ['MK', 'Not present', 'red blue orange keyring']),
+    false,
   );
   assert.equal(
     gradeChallenge(challenge, ['MK', 'silver', 'orange keyring']),
@@ -256,4 +292,47 @@ test('a visitor can complete both sides of the demo without cloud credentials', 
   assert.equal(returned.claimant.workflow?.phase, 'returned');
   assert.equal(returned.claimant.workflow?.handoverCode, undefined);
   await act('found', { action: 'return', code }).expect(409);
+});
+test('the demo rejects invalid actions and sends a second failed verification to manual review', async () => {
+  const client = http(createApp());
+  await client.post('/api/demo/not-a-session/actions').send({}).expect(404);
+  const { body: demo } = await client.post('/api/demo').expect(201);
+  const action = (role: string, request: object) =>
+    client.post(`/api/demo/${demo.id}/actions`).send({ role, request });
+  await action('lost', { action: 'answer', attempt: 3, answers: [] }).expect(
+    400,
+  );
+  await action('found', { action: 'prepare' }).expect(403);
+  await action('lost', { action: 'prepare' }).expect(200);
+  for (const attempt of [1, 2]) {
+    const result = await action('lost', {
+      action: 'answer',
+      attempt,
+      answers: ['wrong', 'invented feature', 'wrong'],
+    }).expect(200);
+    expect(result.body.claimant.workflow.attemptsRemaining).toBe(2 - attempt);
+    expect(result.body.claimant.workflow.phase).toBe(
+      attempt === 1 ? 'verifying' : 'manual_review',
+    );
+    expect(result.body.finder.workflow).not.toHaveProperty('questions');
+  }
+  await action('found', { action: 'return', code: '000000' }).expect(409);
+});
+
+test('demo rate limits are isolated per client while trusting only the proxy hop', async () => {
+  const client = http(createApp());
+  for (let i = 0; i < 25; i++) {
+    await client
+      .post('/api/demo')
+      .set('X-Forwarded-For', '198.51.100.10')
+      .expect(201);
+  }
+  await client
+    .post('/api/demo')
+    .set('X-Forwarded-For', '203.0.113.5, 198.51.100.10')
+    .expect(429);
+  await client
+    .post('/api/demo')
+    .set('X-Forwarded-For', '198.51.100.11')
+    .expect(201);
 });

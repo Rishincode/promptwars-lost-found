@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { futureReportMessage } from './report-time.js';
 
-import { maxPhotoBytes, photoTypes, reportTypes } from './contracts.js';
+import {
+  absentFeatures,
+  maxPhotoBytes,
+  photoTypes,
+  reportTypes,
+} from './contracts.js';
 import type { ReportType } from './contracts.js';
 
 export const categories = [
@@ -40,6 +45,8 @@ export const reportSchema = z
         futureReportMessage,
       ),
     verificationClues: z.string().trim().min(1).max(600).optional(),
+    privateClues: z.array(z.string().trim().min(1).max(200)).max(2).optional(),
+    absentFeature: z.enum(absentFeatures).optional(),
     photo: z
       .strictObject({
         mimeType: z.enum(photoTypes),
@@ -56,7 +63,10 @@ export const reportSchema = z
   })
   .refine(
     (report) =>
-      report.type === 'found' || report.verificationClues === undefined,
+      report.type === 'found' ||
+      (report.verificationClues === undefined &&
+        report.privateClues === undefined &&
+        report.absentFeature === undefined),
     {
       path: ['verificationClues'],
       message: 'Only found reports can include private verification clues.',

@@ -43,6 +43,7 @@ fieldset {
 }
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -667,7 +668,8 @@ h3 {
   min-width: 0;
   gap: 8px;
 }
-.field input:not([type='file']),
+.field input:not([type='file']):not([type='checkbox']),
+.field select,
 .field textarea {
   width: 100%;
   min-width: 0;
@@ -678,9 +680,41 @@ h3 {
   border: 1px solid var(--edge);
   border-radius: 8px;
 }
-.field input:hover,
+.field input:not([type='file']):not([type='checkbox']):hover,
+.field select:hover,
 .field textarea:hover {
   border-color: var(--teal-active);
+}
+.field .absent-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  width: fit-content;
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.field .absent-option input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--teal-active);
+  margin: 0;
+}
+.clues-group {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  min-width: 0;
+}
+.clues-group legend {
+  padding-inline: 4px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--ink-muted);
 }
 .field textarea {
   resize: vertical;
@@ -1026,6 +1060,7 @@ meter::-moz-meter-bar {
   width: min(720px, calc(100vw - 24px));
   max-height: min(90dvh, 880px);
   padding: 0;
+  scroll-padding-block-start: 96px;
   color: var(--ink);
   background: var(--paper);
   box-shadow: 0 8px 24px rgb(20 24 27 / 12%);

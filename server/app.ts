@@ -9,11 +9,12 @@ import { demoRouter } from '../routes/demo.js';
 import { reportsRouter } from '../routes/reports.js';
 import type { ReportsApi } from '../routes/reports.js';
 import { apiErrors } from '../routes/api-errors.js';
-import { rateLimit } from '../routes/rate-limit.js';
+import { clientKey, rateLimit } from '../routes/rate-limit.js';
 import { adminRouter } from '../routes/admin.js';
 
 export function createApp(reports?: ReportsApi) {
   const app = express();
+  app.set('trust proxy', 1);
 
   app.use(
     helmet({
@@ -23,6 +24,9 @@ export function createApp(reports?: ReportsApi) {
           baseUri: ["'none'"],
           frameAncestors: ["'none'"],
           objectSrc: ["'none'"],
+          fontSrc: ["'self'"],
+          styleSrc: ["'self'"],
+          styleSrcAttr: ["'none'"],
           connectSrc: [
             "'self'",
             'https://identitytoolkit.googleapis.com',
@@ -35,11 +39,20 @@ export function createApp(reports?: ReportsApi) {
   app.use(healthRouter);
   app.use(
     '/api',
-    (_request, response, next) => {
+    (request, response, next) => {
       response.set('Cache-Control', 'no-store');
+      if (
+        request.get('Sec-Fetch-Site') === 'cross-site' &&
+        !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+      ) {
+        response
+          .status(403)
+          .json({ error: 'Open the app to make this request.' });
+        return;
+      }
       next();
     },
-    rateLimit(360),
+    rateLimit(360, clientKey),
   );
   app.use('/api/demo', demoRouter());
   app.use('/api/admin', adminRouter(reports));

@@ -7,7 +7,3 @@ SUBMISSION RULES: public GitHub repo; only one branch (main), never create other
 AI SCORING (all matter): Code Quality, Security, Efficiency, Testing, Accessibility, Problem Alignment, Google Services.
 
 STACK: TypeScript, Express, React + Vite, one Cloud Run service; Gemini on Vertex AI using the service account; Firestore; Cloud Storage; Firebase anonymous Auth; Cloud Logging.
-
-## Initial task
-
-Now create a clean folder structure (agents, services, routes, domain, web, tests), strict TypeScript, ESLint, Prettier, a health route, multi-stage Dockerfile listening on PORT, .gitignore, .dockerignore and .env.example. Then give me exact step-by-step commands to enable the APIs, set up Firestore, Storage, Auth and IAM roles, and deploy to Cloud Run. Keep model names in env vars and check they are currently available.

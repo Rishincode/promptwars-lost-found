@@ -1,75 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
-
-import type { CaseFile as CaseFileData } from '../../domain/contracts.js';
-import { actOnCase, ApiError, listCases } from './api.js';
 import { CaseFile } from './case-file.js';
 import { ReportForm } from './report-form.js';
-import type { ReportAvailability } from './report-form.js';
 import { Demo } from './demo.js';
 import { Notifications } from './notifications.js';
 import { CaseRadar } from './case-radar.js';
+import { useCaseFiles } from './use-case-files.js';
 
 export function App() {
-  const [cases, setCases] = useState<CaseFileData[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [availability, setAvailability] =
-    useState<ReportAvailability>('checking');
-  const [error, setError] = useState('');
-  const [page, setPage] = useState(1);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const requests = useRef({
-    latest: 0,
-    cursors: [undefined] as Array<string | undefined>,
-  });
-
-  async function refresh(background = false) {
-    const request = ++requests.current.latest;
-    if (!background) {
-      setLoading(true);
-      setError('');
-    }
-    try {
-      const result = await listCases(requests.current.cursors.at(-1));
-      if (request === requests.current.latest) {
-        setCases(result.cases);
-        setNextCursor(result.nextCursor);
-        setAvailability('ready');
-        setError('');
-      }
-    } catch (failure) {
-      if (request !== requests.current.latest) return;
-      if (failure instanceof ApiError && failure.status === 503) {
-        setAvailability('unavailable');
-        setError('Live case files are unavailable.');
-      } else if (!background) {
-        setAvailability((previous) =>
-          previous === 'ready' ? previous : 'failed',
-        );
-        setError('Case files could not load. Try refreshing.');
-      }
-    } finally {
-      if (request === requests.current.latest) setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    const tracker = requests.current;
-    let active = true;
-    const onFocus = () => {
-      if (active) void refresh();
-    };
-    queueMicrotask(onFocus);
-    const interval = window.setInterval(() => {
-      if (active && document.visibilityState === 'visible') void refresh(true);
-    }, 8000);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      tracker.latest++;
-      window.removeEventListener('focus', onFocus);
-    };
-  }, []);
+  const {
+    cases,
+    nextCursor,
+    loading,
+    availability,
+    error,
+    page,
+    refresh,
+    firstPage,
+    previousPage,
+    nextPage,
+    act,
+  } = useCaseFiles();
 
   return (
     <>
@@ -116,11 +65,7 @@ export function App() {
             availability={availability}
             checking={loading}
             onRetry={() => void refresh()}
-            onSaved={() => {
-              requests.current.cursors = [undefined];
-              setPage(1);
-              void refresh();
-            }}
+            onSaved={firstPage}
           />
           <section
             id="cases"
@@ -161,13 +106,7 @@ export function App() {
               <CaseFile
                 key={match.id}
                 match={match}
-                onAction={async (action) => {
-                  try {
-                    await actOnCase(match.id, action);
-                  } finally {
-                    await refresh(true);
-                  }
-                }}
+                onAction={(action) => act(match.id, action)}
               />
             ))}
             {(page > 1 || nextCursor) && (
@@ -176,26 +115,16 @@ export function App() {
                   type="button"
                   className="secondary"
                   disabled={loading || page === 1}
-                  onClick={() => {
-                    requests.current.cursors.pop();
-                    setPage((previous) => previous - 1);
-                    void refresh();
-                  }}
+                  onClick={previousPage}
                 >
                   Previous
                 </button>
-                <span aria-live="polite">Page {page}</span>
+                <span>Page {page}</span>
                 <button
                   type="button"
                   className="secondary"
                   disabled={loading || !nextCursor}
-                  onClick={() => {
-                    if (nextCursor) {
-                      requests.current.cursors.push(nextCursor);
-                      setPage((previous) => previous + 1);
-                      void refresh();
-                    }
-                  }}
+                  onClick={nextPage}
                 >
                   Next
                 </button>

@@ -135,6 +135,7 @@ export function Demo() {
                   )}
                 <Notifications
                   cases={[role === 'lost' ? demo.claimant : demo.finder]}
+                  live={false}
                 />
                 <CaseFile
                   key={`${demo.id}-${role}`}

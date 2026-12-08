@@ -1,6 +1,7 @@
 import request from 'supertest';
 import sharp from 'sharp';
 import { expect, test, vi } from 'vitest';
+import { maxPhotoBytes } from '../domain/contracts.js';
 import type { CaseFile } from '../domain/contracts.js';
 import type { ReportsApi } from '../routes/reports.js';
 import { createApp } from '../server/app.js';
@@ -45,6 +46,75 @@ test('auth rejects missing, invalid and revoked sessions before calling a record
     .expect(401);
   expect(rejected.text).not.toContain('Internal verification details');
   expect(api.listCases).not.toHaveBeenCalled();
+});
+
+test('blocks browser requests from other sites before mutating state', async () => {
+  const api = mockApi();
+  const client = request(createApp(api));
+  await client
+    .post('/api/reports')
+    .auth('fixture-token', { type: 'bearer' })
+    .set('Sec-Fetch-Site', 'cross-site')
+    .send({ ...baseReport, type: 'lost' })
+    .expect(403)
+    .expect('Cache-Control', 'no-store');
+  await client
+    .post('/api/demo')
+    .set('Sec-Fetch-Site', 'cross-site')
+    .expect(403);
+  expect(api.submitReport).not.toHaveBeenCalled();
+});
+
+test('accepts binary photo uploads and bounds the multipart body before handling a report', async () => {
+  const api = mockApi();
+  const client = request(createApp(api));
+  const jpeg = await sharp({
+    create: { width: 2, height: 2, channels: 3, background: '#abcdef' },
+  })
+    .jpeg()
+    .toBuffer();
+  function upload(photo: Buffer, mimeType = 'image/jpeg') {
+    return client
+      .post('/api/reports')
+      .auth('fixture-token', { type: 'bearer' })
+      .field('report', JSON.stringify({ ...baseReport, type: 'found' }))
+      .attach('photo', photo, { filename: 'bag.jpg', contentType: mimeType });
+  }
+  await upload(jpeg, 'image/png').expect(400);
+  await upload(Buffer.alloc(maxPhotoBytes + 1)).expect(413);
+  await client
+    .post('/api/reports')
+    .auth('fixture-token', { type: 'bearer' })
+    .type('text/plain')
+    .send('wrong format')
+    .expect(415);
+  await client
+    .post('/api/reports')
+    .auth('fixture-token', { type: 'bearer' })
+    .field('report', '{bad json')
+    .attach('photo', jpeg, { filename: 'bag.jpg', contentType: 'image/jpeg' })
+    .expect(400);
+  await client
+    .post('/api/reports')
+    .auth('fixture-token', { type: 'bearer' })
+    .field('report', JSON.stringify({ ...baseReport, type: 'found' }))
+    .field('ownerId', 'unexpected field')
+    .attach('photo', jpeg, { filename: 'bag.jpg', contentType: 'image/jpeg' })
+    .expect(400);
+  expect(api.submitReport).not.toHaveBeenCalled();
+  const maximumSizeJpeg = Buffer.concat([
+    jpeg,
+    Buffer.alloc(maxPhotoBytes - jpeg.length),
+  ]);
+  await upload(maximumSizeJpeg).expect(201);
+  expect(api.submitReport).toHaveBeenCalledWith(
+    'participant',
+    expect.objectContaining({
+      type: 'found',
+      photo: expect.objectContaining({ mimeType: 'image/webp' }),
+    }),
+    expect.any(Buffer),
+  );
 });
 
 test('rejects bad JSON, invalid properties, wrong photo types and oversized uploads', async () => {
@@ -158,7 +228,10 @@ test('only exposes allowlisted case fields and never forwards finder photos, ans
     workflow: {
       phase: 'verifying',
       attemptsRemaining: 1,
-      timeline: [{ kind: 'questions', at: 1000 }],
+      timeline: [
+        { kind: 'questions', at: 1000 },
+        { kind: 'secret', at: 1001 },
+      ],
       questions: ['secret', 'secret', 'secret'],
       handoverCode: 'secret',
     },

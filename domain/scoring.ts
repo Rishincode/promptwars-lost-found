@@ -2,7 +2,10 @@ import { matchThreshold, scoreWeights } from './contracts.js';
 import type { Evidence, MatchScore, ScoreBreakdown } from './contracts.js';
 import type { MatchCandidate } from './reports.js';
 
-const dayMs = 24 * 60 * 60 * 1000;
+const hourMs = 60 * 60 * 1000;
+const dayMs = 24 * hourMs;
+const roughTimeGraceMs = 2 * hourMs;
+const earlyCutoffMs = 6 * hourMs;
 
 export function cosineSimilarity(
   left: readonly number[],
@@ -42,11 +45,18 @@ export function locationSimilarity(left: string, right: string): number {
   return union.size === 0 ? 0 : shared / union.size;
 }
 
-export function timeSimilarity(left: number, right: number): number {
-  const difference = Math.abs(left - right);
-  return Number.isFinite(difference)
-    ? Math.max(0, 1 - difference / (7 * dayMs))
-    : 0;
+export function timeSimilarity(lostAt: number, foundAt: number): number {
+  if (!Number.isFinite(lostAt) || !Number.isFinite(foundAt)) return 0;
+  const difference = foundAt - lostAt;
+  if (difference >= 0) return Math.max(0, 1 - difference / (7 * dayMs));
+
+  const early = -difference;
+  const base = Math.max(0, 1 - early / (7 * dayMs));
+  if (early <= roughTimeGraceMs) return base;
+  if (early >= earlyCutoffMs) return 0;
+  const penalty =
+    1 - (early - roughTimeGraceMs) / (earlyCutoffMs - roughTimeGraceMs);
+  return base * penalty;
 }
 
 export function weightedScore({
@@ -97,7 +107,7 @@ export function scorePair(
   if (Math.abs(lost.occurredAt - found.occurredAt) <= dayMs)
     evidenceFor.push('closeInTime');
   else evidenceAgainst.push('apartInTime');
-  if (found.occurredAt < lost.occurredAt)
+  if (found.occurredAt < lost.occurredAt - roughTimeGraceMs)
     evidenceAgainst.push('foundBeforeLost');
 
   if (breakdown.category === 1) evidenceFor.push('sameCategory');

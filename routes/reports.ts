@@ -1,7 +1,6 @@
 import { json, Router } from 'express';
 import { z } from 'zod';
 
-import { evidenceText } from '../domain/contracts.js';
 import type { CasePage, ReportReceipt } from '../domain/contracts.js';
 import { reportSchema } from '../domain/reports.js';
 import { futureReportMessage } from '../domain/report-time.js';
@@ -12,7 +11,8 @@ import { workflowActionSchema } from './workflow-input.js';
 import { requireSession } from './auth.js';
 import type { VerifyToken } from './auth.js';
 import { rateLimit } from './rate-limit.js';
-import { isSafeQuestion } from '../agents/verification.js';
+import { publicCaseFile } from './case-response.js';
+import { readReportUpload } from './report-upload.js';
 import type { createAdminService } from '../services/admin.js';
 import type { createAdminPinGate } from '../services/admin-pin.js';
 
@@ -70,7 +70,7 @@ export function reportsRouter(api: ReportsApi | undefined) {
     '/reports',
     requireOwner,
     rateLimit(8, ownerKey),
-    json({ limit: '6mb', inflate: false }),
+    readReportUpload,
     async (request, response) => {
       const result = reportSchema.safeParse(request.body);
       if (!result.success) {
@@ -84,6 +84,10 @@ export function reportsRouter(api: ReportsApi | undefined) {
               : 'Enter a valid date and time.',
           verificationClues:
             'Enter up to 600 characters of private clues on a found report.',
+          privateClues:
+            'Enter up to two private details of 200 characters each on a found report.',
+          absentFeature:
+            'Choose a valid absent feature from the list on a found report.',
           photo:
             'Add a JPEG, PNG or WebP photo up to 4 MB. Found reports require a photo.',
         };
@@ -133,59 +137,7 @@ export function reportsRouter(api: ReportsApi | undefined) {
       );
       response.json({
         nextCursor,
-        cases: cases.map(
-          ({
-            id,
-            reportType,
-            score,
-            breakdown,
-            evidenceFor,
-            evidenceAgainst,
-            workflow,
-          }) => ({
-            id,
-            reportType,
-            score,
-            breakdown: {
-              similarity: breakdown.similarity,
-              location: breakdown.location,
-              time: breakdown.time,
-              category: breakdown.category,
-            },
-            evidenceFor: evidenceFor.filter((entry) =>
-              Object.hasOwn(evidenceText, entry),
-            ),
-            evidenceAgainst: evidenceAgainst.filter((entry) =>
-              Object.hasOwn(evidenceText, entry),
-            ),
-            ...(workflow && {
-              workflow: {
-                phase: workflow.phase,
-                attemptsRemaining: workflow.attemptsRemaining,
-                timeline: workflow.timeline.map(({ kind, at }) => ({
-                  kind,
-                  at,
-                })),
-                expiresAt: workflow.expiresAt,
-                handoverExpired: workflow.handoverExpired,
-                ...(reportType === 'lost' && {
-                  questions:
-                    workflow.phase === 'verifying' &&
-                    workflow.questions?.length === 3 &&
-                    workflow.questions.every(isSafeQuestion)
-                      ? workflow.questions
-                      : undefined,
-                  handoverCode:
-                    workflow.phase === 'verified' &&
-                    !workflow.handoverExpired &&
-                    /^\d{6}$/.test(workflow.handoverCode ?? '')
-                      ? workflow.handoverCode
-                      : undefined,
-                }),
-              },
-            }),
-          }),
-        ),
+        cases: cases.map(publicCaseFile),
       });
     },
   );

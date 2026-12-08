@@ -15,7 +15,7 @@ import type { MatchScore, ReportType } from '../domain/contracts.js';
 import type { MatchCandidate } from '../domain/reports.js';
 import type { DemoCase } from '../domain/workflow.js';
 import { workflowActionSchema } from './workflow-input.js';
-import { rateLimit } from './rate-limit.js';
+import { clientKey, rateLimit } from './rate-limit.js';
 
 const challenge: Challenge = [
   { prompt: 'What initials are on the bag’s inner tag?', answer: 'MK' },
@@ -62,7 +62,7 @@ export function demoRouter() {
     return { id, claimant: as('lost'), finder: as('found') };
   }
 
-  router.post('/', rateLimit(25), (_request, response) => {
+  router.post('/', rateLimit(25, clientKey), (_request, response) => {
     const now = Date.now();
     for (const [id, session] of sessions)
       if (now >= session.expiresAt) sessions.delete(id);
@@ -105,7 +105,7 @@ export function demoRouter() {
 
   router.post(
     '/:id/actions',
-    rateLimit(120),
+    rateLimit(120, clientKey),
     json({ limit: '4kb', inflate: false }),
     (request, response) => {
       const sessionId = z.uuidv4().safeParse(request.params.id);

@@ -1,7 +1,11 @@
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 
+import { absentFeatures } from '../domain/contracts.js';
 import type { VertexCall } from '../services/vertex.js';
+import { parseGeminiJson } from './gemini.js';
+
+export { absentFeatures };
 
 const prompts = {
   marking: 'unique identifying text or mark',
@@ -13,19 +17,6 @@ const prompts = {
   pattern: 'distinctive pattern',
 } as const;
 
-export const absentFeatures = [
-  'combination lock',
-  'luggage tag',
-  'shoulder strap',
-  'zipper',
-  'keychain clip',
-  'charger',
-  'protective case',
-  'rain cover',
-  'lining pocket',
-  'engraving',
-  'magnetic clasp',
-] as const;
 const describe = (label: string) => `Describe the item’s ${label}.`;
 const safeQuestions = new Set(
   [...Object.values(prompts), ...absentFeatures].map(describe),
@@ -53,6 +44,53 @@ export type Challenge = [
   VerificationQuestion,
 ];
 
+const fillerWords = new Set([
+  'a',
+  'an',
+  'the',
+  'my',
+  'its',
+  'it',
+  'is',
+  'are',
+  'was',
+  'were',
+  'has',
+  'have',
+  'there',
+  'this',
+  'that',
+  'with',
+  'in',
+  'on',
+  'at',
+  'of',
+  'to',
+  'reads',
+  'says',
+]);
+
+const rejectedAnswers = new Set([
+  'no',
+  'none',
+  'not present',
+  'absent',
+  'nothing',
+  'n a',
+  'na',
+  'does not have one',
+  'it does not have one',
+  'doesn t have one',
+  'it doesn t have one',
+  'doesnt have one',
+  'it doesnt have one',
+  'no such feature',
+  'not applicable',
+]);
+
+const negationPrefixPattern =
+  /^(?:(?:no|none)\s+)?(?:there\s+(?:is|are)\s+no|it\s+has\s+no|has\s+no|it\s+does\s+not\s+have|does\s+not\s+have|it\s+doesn\s+t\s+have|doesn\s+t\s+have|it\s+doesnt\s+have|doesnt\s+have|not\s+present|absent|none|no)\s+/;
+
 export function normalizeAnswer(value: string) {
   return value
     .normalize('NFKC')
@@ -61,24 +99,77 @@ export function normalizeAnswer(value: string) {
     .trim();
 }
 
+function matchesFact(candidateRaw: string, expectedRaw: string): boolean {
+  const candidate = normalizeAnswer(candidateRaw);
+  const expected = normalizeAnswer(expectedRaw);
+  if (!candidate || !expected) return false;
+  if (candidate === expected) return true;
+
+  const candidateTokens = candidate.split(' ').filter(Boolean);
+  const expectedTokens = expected.split(' ').filter(Boolean);
+  if (candidateTokens.length > expectedTokens.length + 4) return false;
+  if (
+    (candidateTokens.includes('or') && !expectedTokens.includes('or')) ||
+    (candidateTokens.includes('maybe') && !expectedTokens.includes('maybe'))
+  ) {
+    return false;
+  }
+
+  const candidateCore = candidateTokens.filter(
+    (token) => !fillerWords.has(token),
+  );
+  const expectedCore = expectedTokens.filter(
+    (token) => !fillerWords.has(token),
+  );
+  if (expectedCore.length === 0) return false;
+  return (
+    candidateCore.length === expectedCore.length &&
+    candidateCore.every((token, index) => token === expectedCore[index])
+  );
+}
+
+function isTrapRejected(candidateRaw: string, prompt: string): boolean {
+  const answer = normalizeAnswer(candidateRaw);
+  if (!answer) return false;
+  if (rejectedAnswers.has(answer)) return true;
+
+  const match = negationPrefixPattern.exec(answer);
+  if (!match) return false;
+
+  const remainder = answer.slice(match[0].length).split(' ').filter(Boolean);
+  if (remainder.length === 0 || remainder.length > 6) return false;
+  if (
+    remainder.some((word) =>
+      ['or', 'maybe', 'yes', 'but', 'except'].includes(word),
+    )
+  ) {
+    return false;
+  }
+
+  const allowedWords = new Set([
+    ...normalizeAnswer(prompt).split(' ').filter(Boolean),
+    ...fillerWords,
+    'one',
+    'feature',
+    'item',
+    'any',
+  ]);
+  return remainder.every((word) => allowedWords.has(word));
+}
+
 export function gradeChallenge(
   questions: Challenge,
   answers: [string, string, string],
 ): boolean {
-  const rejected = new Set([
-    'no',
-    'none',
-    'not present',
-    'absent',
-    'it does not have one',
-    'does not have one',
-  ]);
   let correct = 0;
   let trapRejected = false;
   for (const [index, question] of questions.entries()) {
-    const answer = normalizeAnswer(answers[index] ?? '');
-    if (question.answer === null) trapRejected = rejected.has(answer);
-    else if (answer && answer === normalizeAnswer(question.answer)) correct++;
+    const answer = answers[index] ?? '';
+    if (question.answer === null) {
+      trapRejected = isTrapRejected(answer, question.prompt);
+    } else if (matchesFact(answer, question.answer)) {
+      correct++;
+    }
   }
   return correct === 2 && trapRejected;
 }
@@ -123,34 +214,9 @@ export function createVerificationAgent(call: VertexCall, model: string) {
         },
       },
     });
-    const response = z
-      .object({
-        candidates: z.array(
-          z.object({
-            finishReason: z.string(),
-            content: z.object({
-              parts: z.array(
-                z.object({
-                  text: z.string().optional(),
-                  thought: z.boolean().optional(),
-                }),
-              ),
-            }),
-          }),
-        ),
-      })
-      .safeParse(result);
-    const candidate = response.success
-      ? response.data.candidates[0]
-      : undefined;
-    if (candidate?.finishReason !== 'STOP') return null;
-    const text = candidate.content.parts
-      .filter((part) => !part.thought)
-      .map((part) => part.text ?? '')
-      .join('');
     let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      parsed = parseGeminiJson(result);
     } catch {
       return null;
     }

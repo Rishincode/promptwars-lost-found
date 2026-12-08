@@ -83,14 +83,15 @@ export function createCaseService(
           state.phase === 'verifying' &&
           !state.challenge?.every(({ prompt }) => isSafeQuestion(prompt))
         ) {
-          const now = Date.now();
           transaction.update(caseRef, {
-            workflow: {
-              ...state,
-              phase: 'manual_review',
-              challenge: null,
-              timeline: [...state.timeline, { kind: 'review', at: now }],
-            },
+            workflow: orchestrate(
+              state,
+              id,
+              'lost',
+              { kind: 'review' },
+              Date.now(),
+              codes,
+            ),
           });
           return undefined;
         }
@@ -171,18 +172,15 @@ export function createCaseService(
         state.phase === 'verifying' &&
         state.challenge?.some(({ prompt }) => !isSafeQuestion(prompt))
       ) {
-        if (actor !== 'lost')
-          throw new WorkflowError(
-            'This action belongs to the other participant.',
-            403,
-          );
         transaction.update(caseRef, {
-          workflow: {
-            ...state,
-            phase: 'manual_review',
-            challenge: null,
-            timeline: [...state.timeline, { kind: 'review', at: now }],
-          },
+          workflow: orchestrate(
+            state,
+            id,
+            actor,
+            { kind: 'review' },
+            now,
+            codes,
+          ),
         });
         return 'ok';
       }

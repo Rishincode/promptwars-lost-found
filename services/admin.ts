@@ -1,8 +1,11 @@
 import { FieldPath } from '@google-cloud/firestore';
 import type { Firestore } from '@google-cloud/firestore';
 import type { createHandoverAgent } from '../agents/handover.js';
-import { WorkflowError } from '../agents/orchestrator.js';
-import type { Workflow } from '../agents/orchestrator.js';
+import {
+  matchedWorkflow,
+  orchestrate,
+  WorkflowError,
+} from '../agents/orchestrator.js';
 import type {
   ReviewDecision,
   ReviewItem,
@@ -108,6 +111,14 @@ export function createAdminService(
       if (!caseItemsMatch(entry, linked[0], linked[1]))
         throw new WorkflowError('Review not found.', 404);
       const now = Date.now();
+      const next = orchestrate(
+        entry.workflow ?? matchedWorkflow(entry.createdAt),
+        id,
+        'admin',
+        { kind: 'decide', decision: decision.decision },
+        now,
+        codes,
+      );
       const approved = decision.decision === 'approve';
       if (
         approved &&
@@ -124,16 +135,6 @@ export function createAdminService(
           'An item is already reserved or returned in another case.',
         );
       }
-      const next: Workflow = {
-        ...entry.workflow,
-        phase: approved ? 'verified' : 'closed',
-        challenge: null,
-        handover: approved ? codes.issue(id, now) : null,
-        timeline: [
-          ...entry.workflow.timeline,
-          { kind: approved ? 'review_approved' : 'review_rejected', at: now },
-        ],
-      };
       for (const item of linked) {
         if (approved)
           transaction.update(item.ref, {

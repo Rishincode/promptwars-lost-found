@@ -40,12 +40,12 @@ flowchart LR
 
 Express validates reports and normalizes any uploaded photo to WebP with a maximum edge of 1,200 pixels. The intake agent extracts structured facts and creates one embedding. Firestore checkpoints the completed AI work to support retries. The matching agent scores up to 100 recent open reports of the opposite type that use the same embedding model. Firestore transactions publish matches and finalize returns.
 
-| Signal          | Weight | Calculation                                                               |
-| --------------- | -----: | ------------------------------------------------------------------------- |
-| Item similarity |    50% | Cosine similarity of the photo and description embedding, floored at zero |
-| Location        |    20% | Overlap of normalized location words                                      |
-| Time            |    15% | Full credit at the same time, decreasing linearly to zero over seven days |
-| Category        |    15% | Full credit for the same specific category                                |
+| Signal          | Weight | Calculation                                                                                                                                                                      |
+| --------------- | -----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Item similarity |    50% | Cosine similarity of the photo and description embedding, floored at zero                                                                                                        |
+| Location        |    20% | Overlap of normalized location words                                                                                                                                             |
+| Time            |    15% | Full credit at the same time, decreasing linearly to zero over seven days when found later; allows a two-hour grace window for rough times before penalising items found earlier |
+| Category        |    15% | Full credit for the same specific category                                                                                                                                       |
 
 Cases open at **70%**. Ownership requires two correct answers and rejection of the trap. Two failed attempts or insufficient evidence send the case to manual review. On approval or verification, a six-digit code is shown to the claimant and expires after 24 hours. The finder enters it once to mark both reports returned. In-app notifications come from the case timeline.
 
@@ -66,8 +66,9 @@ Cases open at **70%**. Ownership requires two correct answers and rejection of t
 
 - The API checks participant ownership before accessing case records. Administrator review requires a Firebase admin claim and a server-verified PIN unlock. The queue excludes cases involving the reviewer.
 - The claimant-facing response uses fixed question wording and keeps raw clues, expected answers, and found photos on the server. The Firebase Firestore rules deny direct client access. Cloud Storage depends on bucket-level IAM and public access prevention configured during deployment.
-- Uploads allow JPEG, PNG, and WebP up to 4 MB and reject animated images or inputs over 24 megapixels. Gemini receives report text and images as data, and the structured response is validated.
-- Sensitive responses are uncached. Rate limits apply per account and per service instance. Handover stores a keyed digest, restricts redemption to the finder, and consumes the code transactionally.
+- Uploads allow JPEG, PNG, and WebP up to 4 MB and reject animated images or inputs over 24 megapixels. The browser sends photos as bounded multipart uploads, avoiding base64 expansion in the HTTP request. Gemini receives report text and images as data, and the structured response is validated. [Upload middleware](routes/report-upload.ts)
+- Sensitive responses are uncached. Rate limits apply per client IP (behind one proxy hop), per account, and per service instance. Handover stores a keyed digest, restricts redemption to the finder, and consumes the code transactionally.
+- The API rejects cross-site browser writes. Express and the Vercel deployment restrict styles and scripts to same-origin files. The case response serializers allowlist evidence and timeline values. [API headers](server/app.ts) · [Case serializer](routes/case-response.ts)
 
 ## Testing
 
@@ -77,14 +78,17 @@ npm run typecheck
 npm run lint
 npm run format:check
 npm test
+npm run test:coverage
+npx playwright install chromium
+npm run test:e2e
 npm run build
 ```
 
-Vitest and Supertest cover scoring, intake validation, duplicate submissions, authorization, response privacy, attempt limits, handover replay, admin decisions, the sample flow, and the deployment checker. Tests use local fixtures or mocked Google services. Browser checks exercised the sample case and review UI with test sessions.
+Vitest and Supertest cover scoring, intake validation, duplicate submissions, authorization, response privacy, attempt limits, handover replay, admin decisions, workflow edge cases, React screen rendering, the sample flow, and the deployment checker. The two-participant integration test submits reports through HTTP and exercises binary upload, intake, matching, verification, and return with mocked Firebase, Vertex AI, Firestore, and Cloud Storage. GitHub Actions runs the coverage thresholds, dependency audit, build, and browser checks on `main`. [Recovery integration test](tests/recovery.test.ts) · [GitHub Actions checks](.github/workflows/checks.yml)
 
 ## Accessibility
 
-The UI uses labeled controls, native form and dialog semantics, a keyboard skip link, visible focus, and live regions for important workflow updates. The radar is decorative and its stage information is available in text. Automated axe checks passed on the tested report, demo, verification, and admin screens. Those checks cover the sampled states.
+The UI uses labelled controls, native form and dialog semantics, a keyboard skip link, visible focus, “Not present” checkboxes on verification questions, field-linked validation errors, and non-overlapping live regions for workflow updates. User-initiated verification and handover transitions move focus to the new step heading. The radar is decorative and its stage information is available in text. Playwright and axe check the report form at 320 px, keyboard verification and handover, error linking, manual review escalation, focus restoration when the demo closes, and the locked admin screen. [Browser accessibility checks](e2e/accessibility.spec.ts)
 
 ## Setup
 

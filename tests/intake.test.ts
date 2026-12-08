@@ -79,3 +79,50 @@ test('invalid extracted JSON stops intake before creating an embedding', async (
   );
   await assert.rejects(intake(input), { name: 'ZodError' });
 });
+
+test('forwards structured privateClues and guarantees selected absentFeature stays private', async () => {
+  const intake = createIntakeAgent(
+    async (_model, method, payload) => {
+      const body = JSON.stringify(payload);
+      if (method === 'generateContent') {
+        assert.match(body, /Tag reads MK/);
+        assert.match(body, /combination lock/);
+        return {
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      category: 'bag',
+                      colour: 'Navy',
+                      brand: null,
+                      publicDetails: ['Two straps'],
+                      privateDetails: ['Tag reads MK', 'Orange keyring'],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        };
+      }
+      assert.doesNotMatch(body, /Tag reads MK|combination lock/);
+      return { embedding: { values: Array<number>(768).fill(0.5) } };
+    },
+    'configured-generation',
+    'configured-embedding',
+  );
+
+  const result = await intake({
+    ...input,
+    privateClues: ['Tag reads MK', 'Orange keyring inside'],
+    absentFeature: 'combination lock',
+  });
+  assert.deepEqual(result.details.privateDetails, [
+    'Tag reads MK',
+    'Orange keyring',
+    'Absent: combination lock',
+  ]);
+});

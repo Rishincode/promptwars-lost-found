@@ -65,17 +65,40 @@ test('normalizes location words and handles dissimilar and unusable vectors', ()
   assert.equal(cosineSimilarity([0], [0]), 0);
   assert.equal(timeSimilarity(10 * day, 10 * day), 1);
   assert.equal(timeSimilarity(10 * day, 17 * day), 0);
+  const hour = 60 * 60 * 1000;
+  assert.ok(timeSimilarity(10 * day, 10 * day - hour) > 0.99);
+  assert.ok(timeSimilarity(10 * day, 10 * day - 4 * hour) < 0.5);
+  assert.equal(timeSimilarity(10 * day, 10 * day - 6 * hour), 0);
 });
 
 test('only returns qualifying opposite reports and records conflicting evidence independently', () => {
   const conflict = { ...found, occurredAt: lost.occurredAt - 2 * day };
   const score = scorePair(lost, conflict);
+  assert.equal(score.breakdown.time, 0);
   assert.deepEqual(score.evidenceFor, [
     'similarItem',
     'sameLocation',
     'sameCategory',
   ]);
   assert.deepEqual(score.evidenceAgainst, ['apartInTime', 'foundBeforeLost']);
+  const roughTimeScore = scorePair(lost, {
+    ...found,
+    occurredAt: lost.occurredAt - 60 * 60 * 1000,
+  });
+  assert.ok(roughTimeScore.breakdown.time > 0.99);
+  assert.deepEqual(roughTimeScore.evidenceAgainst, []);
+  const borderlineLost: MatchCandidate = {
+    ...lost,
+    category: 'other',
+    embedding: [0.8, 0.6],
+  };
+  const borderlineEarlier = scorePair(borderlineLost, {
+    ...found,
+    category: 'other',
+    occurredAt: lost.occurredAt - 2 * day,
+    embedding: [1, 0],
+  });
+  assert.equal(isMatch(borderlineEarlier.score), false);
   assert.equal(
     scorePair(lost, { ...found, category: 'unknown' }).breakdown.category,
     0,

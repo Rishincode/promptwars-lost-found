@@ -95,17 +95,27 @@ async function authorization(user: User, forceRefresh = false) {
   }
 }
 
-export async function submitReport(report: ReportSubmission) {
+export async function submitReport(
+  report: Omit<ReportSubmission, 'photo'>,
+  photo?: File,
+) {
   const user = await ensureUser();
+  const headers = new Headers({ Authorization: await authorization(user) });
+  let body: string | FormData = JSON.stringify(report);
+  if (photo) {
+    const upload = new FormData();
+    upload.append('report', body);
+    upload.append('photo', photo);
+    body = upload;
+  } else {
+    headers.set('Content-Type', 'application/json');
+  }
 
   return readResponse<ReportReceipt>(
     await fetch('/api/reports', {
       method: 'POST',
-      headers: {
-        Authorization: await authorization(user),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(report),
+      headers,
+      body,
     }),
   );
 }
@@ -160,7 +170,7 @@ export async function decideReview(
   if (!response.ok) await readResponse(response);
 }
 
-export async function listCases(before?: string) {
+export async function listCases(before?: string, signal?: AbortSignal) {
   const { currentUser } = await getAuth();
   if (!currentUser) return { cases: [], nextCursor: null };
 
@@ -169,6 +179,7 @@ export async function listCases(before?: string) {
       before ? '/api/cases?before=' + encodeURIComponent(before) : '/api/cases',
       {
         headers: { Authorization: await authorization(currentUser) },
+        signal: signal ?? null,
       },
     ),
   );

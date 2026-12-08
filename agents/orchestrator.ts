@@ -88,15 +88,17 @@ type Event =
   | { kind: 'prepare'; challenge: Challenge | null }
   | { kind: 'answer'; attempt: number; answers: [string, string, string] }
   | { kind: 'return'; code: string }
+  | { kind: 'review' }
+  | { kind: 'decide'; decision: 'approve' | 'reject' }
   | { kind: 'close' };
 
 export function orchestrate(
   state: Workflow,
   id: string,
-  actor: ReportType,
+  actor: ReportType | 'admin',
   event: Event,
   at: number,
-  codes: ReturnType<typeof createHandoverAgent>,
+  codes?: ReturnType<typeof createHandoverAgent>,
 ): Workflow {
   function advance(
     phase: WorkflowPhase,
@@ -112,6 +114,23 @@ export function orchestrate(
   }
   if (event.kind === 'close')
     return advance('closed', 'closed', { challenge: null, handover: null });
+  if (event.kind === 'decide') {
+    if (actor !== 'admin')
+      throw new WorkflowError('Administrator access is required.', 403);
+    if (state.phase !== 'manual_review')
+      throw new WorkflowError('This case no longer needs a decision.');
+    if (event.decision === 'approve') {
+      if (!codes) throw new Error('Handover signing key is required.');
+      return advance('verified', 'review_approved', {
+        challenge: null,
+        handover: codes.issue(id, at),
+      });
+    }
+    return advance('closed', 'review_rejected', {
+      challenge: null,
+      handover: null,
+    });
+  }
   if (actor !== (event.kind === 'return' ? 'found' : 'lost'))
     throw new WorkflowError(
       'This action belongs to the other participant.',
@@ -124,6 +143,9 @@ export function orchestrate(
       return event.challenge
         ? advance('verifying', 'questions', { challenge: event.challenge })
         : advance('manual_review', 'review');
+    case 'review':
+      if (state.phase !== 'verifying') return state;
+      return advance('manual_review', 'review', { challenge: null });
     case 'answer': {
       if (state.phase !== 'verifying' || !state.challenge)
         throw new WorkflowError(
@@ -134,12 +156,14 @@ export function orchestrate(
         throw new WorkflowError(
           'This attempt was already received. Check the updated case.',
         );
-      if (gradeChallenge(state.challenge, event.answers))
+      if (gradeChallenge(state.challenge, event.answers)) {
+        if (!codes) throw new Error('Handover signing key is required.');
         return advance('verified', 'verified', {
           attempts,
           challenge: null,
           handover: codes.issue(id, at),
         });
+      }
       if (attempts >= 2)
         return advance('manual_review', 'review', {
           attempts,
@@ -152,6 +176,7 @@ export function orchestrate(
         throw new WorkflowError('This case is not awaiting handover.');
       if (at >= state.handover.expiresAt)
         throw new WorkflowError('The handover code has expired.');
+      if (!codes) throw new Error('Handover signing key is required.');
       if (codes.matches(id, state.handover, event.code))
         return advance('returned', 'returned', { handover: null });
       const attempts = state.handover.attempts + 1;

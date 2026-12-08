@@ -14,11 +14,13 @@
     "agents/**/*.ts",
     "api/**/*.ts",
     "domain/**/*.ts",
+    "e2e/**/*.ts",
     "routes/**/*.ts",
     "server/**/*.ts",
     "services/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",
+    "playwright.config.ts",
     "vite.config.ts",
     "vitest.config.ts"
   ]

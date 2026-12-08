@@ -34,7 +34,13 @@ function notificationText(kind: TimelineKind, claimant: boolean) {
   }
 }
 
-export function Notifications({ cases }: { cases: CaseFile[] }) {
+export function Notifications({
+  cases,
+  live = true,
+}: {
+  cases: CaseFile[];
+  live?: boolean;
+}) {
   const notifications = cases
     .flatMap((match) =>
       (match.workflow?.timeline ?? []).flatMap(({ kind, at }, index) => {
@@ -52,7 +58,7 @@ export function Notifications({ cases }: { cases: CaseFile[] }) {
         </span>
         <span className="notification-count">{notifications.length}</span>
       </summary>
-      <div aria-live="polite">
+      <div aria-live={live ? 'polite' : undefined}>
         {notifications.length ? (
           <ul>
             {notifications.slice(0, 10).map(({ key, message, at }) => (
