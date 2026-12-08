@@ -12,7 +12,7 @@ import type {
   ReviewPage,
 } from '../domain/admin.js';
 import { caseItemsMatch } from './case-access.js';
-import type { StoredCase } from './reports.js';
+import type { StoredCase } from './case-access.js';
 
 const pageSize = 20;
 

@@ -74,6 +74,49 @@ test('verification tolerates benign phrasing and rejects keyword stuffing', () =
     false,
   );
   assert.equal(
+    gradeChallenge(challenge, [
+      'The initials MK',
+      'Not present',
+      'orange keyring',
+    ]),
+    true,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'The initials are MK',
+      'Not present',
+      'orange keyring',
+    ]),
+    true,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'The initials MK or JM',
+      'Not present',
+      'orange keyring',
+    ]),
+    false,
+  );
+  assert.equal(
+    gradeChallenge(challenge, [
+      'The initials MK JM',
+      'Not present',
+      'orange keyring',
+    ]),
+    false,
+  );
+  assert.equal(
+    gradeChallenge(
+      [
+        { prompt: 'Describe the marking.', answer: 'gold initials' },
+        { prompt: 'Describe the combination lock.', answer: null },
+        { prompt: 'Describe the item inside.', answer: 'Orange keyring' },
+      ],
+      ['gold', 'Not present', 'orange keyring'],
+    ),
+    false,
+  );
+  assert.equal(
     gradeChallenge(challenge, ['MK', 'Not present', 'red blue orange keyring']),
     false,
   );

@@ -11,8 +11,8 @@ import { isSafeQuestion } from '../agents/verification.js';
 import type { createVerificationAgent } from '../agents/verification.js';
 import type { WorkflowAction } from '../domain/workflow.js';
 import { caseItemsMatch, caseParticipant } from './case-access.js';
+import type { StoredCase } from './case-access.js';
 import { checkQuota } from './quota.js';
-import type { StoredCase } from './reports.js';
 
 export function createCaseService(
   database: Firestore,

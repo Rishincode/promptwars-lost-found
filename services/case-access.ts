@@ -1,5 +1,15 @@
-import type { ReportType } from '../domain/contracts.js';
-import type { StoredCase } from './reports.js';
+import type { Workflow } from '../agents/orchestrator.js';
+import type { MatchScore, ReportType } from '../domain/contracts.js';
+
+export interface StoredCase extends MatchScore {
+  lostId: string;
+  foundId: string;
+  lostOwnerId: string;
+  participantIds: string[];
+  createdAt: number;
+  workflow?: Workflow;
+  preparation?: { token: string; until: number } | null;
+}
 
 export function caseParticipant(
   entry: StoredCase | undefined,

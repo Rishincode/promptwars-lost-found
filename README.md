@@ -117,8 +117,8 @@ The Vercel demo uses [vercel.json](vercel.json) to serve the built frontend and 
 Open [Google Cloud Shell](https://shell.cloud.google.com/) in your browser. After publishing the source, clone it in Cloud Shell and run steps 1–6 from that directory. You can also upload the project source to Cloud Shell if you have the files locally. Cloud Build reads the Dockerfile and builds the image remotely. Cloud Shell already has `gcloud` and can run the Firebase CLI commands below through `npx`. [Deploy from source](https://docs.cloud.google.com/run/docs/deploying-source-code)
 
 ```sh
-git clone --branch main --single-branch https://github.com/YOUR-OWNER/YOUR-REPO.git
-cd YOUR-REPO
+git clone --branch main --single-branch https://github.com/Rishincode/promptwars-lost-found.git
+cd promptwars-lost-found
 ```
 
 ### 1. Select a Google Cloud project and enable APIs
@@ -303,22 +303,6 @@ gcloud run services logs read "$SERVICE" --project="$PROJECT_ID" --region="$REGI
 ```
 
 The live smoke check creates and deletes a temporary Firebase anonymous user. It checks the public app, sample case, authenticated Firestore-backed case list, and rejection of ordinary users at the admin API. It does not post real reports or test the production photo upload. Before submission, use two separate browser profiles to file representative lost and found test reports and verify real Gemini intake, a private photo write, case matching, and handover in the target project.
-
-## Publish the GitHub submission
-
-With the GitHub CLI authenticated, run these commands from the project directory. Review the staged files before committing. Publish only `main` and keep the repository under 10 MB. [GitHub CLI repository creation](https://cli.github.com/manual/gh_repo_create)
-
-```sh
-GITHUB_REPO='replace-with-your-owner/promptwars-lost-found'
-git init -b main
-git add -- .
-git diff --cached --stat
-git commit -m "Initialize PromptWars Lost & Found"
-git count-objects -vH
-gh repo create "$GITHUB_REPO" --public --source=. --push
-gh repo edit "$GITHUB_REPO" --default-branch main
-test "$(git ls-remote --heads origin | cut -f2)" = refs/heads/main
-```
 
 ## Administrator access
 

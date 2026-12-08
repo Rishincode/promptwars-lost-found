@@ -91,6 +91,9 @@ const rejectedAnswers = new Set([
 const negationPrefixPattern =
   /^(?:(?:no|none)\s+)?(?:there\s+(?:is|are)\s+no|it\s+has\s+no|has\s+no|it\s+does\s+not\s+have|does\s+not\s+have|it\s+doesn\s+t\s+have|doesn\s+t\s+have|it\s+doesnt\s+have|doesnt\s+have|not\s+present|absent|none|no)\s+/;
 
+const leadingFramingPattern =
+  /^(?:(?:it\s+has|there\s+(?:is|are)|has)\s+)?(?:the\s+)?(?:initials|letters|monogram|inscription)(?:\s+(?:is|are|read|reads|say|says))?\s+/;
+
 export function normalizeAnswer(value: string) {
   return value
     .normalize('NFKC')
@@ -99,14 +102,11 @@ export function normalizeAnswer(value: string) {
     .trim();
 }
 
-function matchesFact(candidateRaw: string, expectedRaw: string): boolean {
-  const candidate = normalizeAnswer(candidateRaw);
-  const expected = normalizeAnswer(expectedRaw);
-  if (!candidate || !expected) return false;
-  if (candidate === expected) return true;
-
-  const candidateTokens = candidate.split(' ').filter(Boolean);
-  const expectedTokens = expected.split(' ').filter(Boolean);
+function matchesTokens(
+  candidateTokens: string[],
+  expectedTokens: string[],
+  expectedCore: string[],
+): boolean {
   if (candidateTokens.length > expectedTokens.length + 4) return false;
   if (
     (candidateTokens.includes('or') && !expectedTokens.includes('or')) ||
@@ -118,14 +118,34 @@ function matchesFact(candidateRaw: string, expectedRaw: string): boolean {
   const candidateCore = candidateTokens.filter(
     (token) => !fillerWords.has(token),
   );
-  const expectedCore = expectedTokens.filter(
-    (token) => !fillerWords.has(token),
-  );
-  if (expectedCore.length === 0) return false;
   return (
     candidateCore.length === expectedCore.length &&
     candidateCore.every((token, index) => token === expectedCore[index])
   );
+}
+
+function matchesFact(candidateRaw: string, expectedRaw: string): boolean {
+  const candidate = normalizeAnswer(candidateRaw);
+  const expected = normalizeAnswer(expectedRaw);
+  if (!candidate || !expected) return false;
+  if (candidate === expected) return true;
+
+  const candidateTokens = candidate.split(' ').filter(Boolean);
+  const expectedTokens = expected.split(' ').filter(Boolean);
+  const expectedCore = expectedTokens.filter(
+    (token) => !fillerWords.has(token),
+  );
+  if (expectedCore.length === 0) return false;
+
+  if (matchesTokens(candidateTokens, expectedTokens, expectedCore)) return true;
+
+  const framingMatch = leadingFramingPattern.exec(candidate);
+  if (!framingMatch) return false;
+  const trimmedTokens = candidate
+    .slice(framingMatch[0].length)
+    .split(' ')
+    .filter(Boolean);
+  return matchesTokens(trimmedTokens, expectedTokens, expectedCore);
 }
 
 function isTrapRejected(candidateRaw: string, prompt: string): boolean {
